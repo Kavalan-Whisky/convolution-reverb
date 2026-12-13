@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>卷積殘響 Convolution Reverb</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:radial-gradient(1000px 500px at 50% -10%,#2b2350,#100e1c 60%);color:#f2f0ff;min-height:100vh}
+header{padding:26px 16px 6px;text-align:center}h1{margin:0;font-size:clamp(26px,6vw,42px)}h1 span{color:#7dd3fc}.sub{color:#b9b4d6;margin:8px auto;max-width:720px;line-height:1.6}
+main{max-width:920px;margin:auto;padding:12px}
+.card{background:#1b1830ee;border:1px solid #353152;border-radius:16px;padding:16px;margin:12px 0;box-shadow:0 8px 30px #0007}
+.card h2{margin:0 0 12px;font-size:18px;color:#c4b5fd}
+.rooms{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:10px}
+button,select{background:#2b2748;color:#fff;border:1px solid #4a4478;border-radius:10px;padding:10px 13px;font-size:15px;cursor:pointer}
+button:hover{background:#3a3462}button.on{background:#7dd3fc;color:#082f49;border-color:#7dd3fc;font-weight:800}
+.room{text-align:left;line-height:1.45}.room b{font-size:17px;display:block}.room small{opacity:.75}
+.row{display:flex;flex-wrap:wrap;gap:14px 22px;align-items:center;margin:10px 0}
+label{color:#cfc9ee;font-size:14px;display:flex;align-items:center;gap:8px}
+input[type=range]{accent-color:#7dd3fc;width:150px}.val{font-weight:800;color:#7dd3fc;min-width:64px}
+canvas{width:100%;height:180px;background:#121022;border:1px solid #353152;border-radius:12px;display:block}
+.keys{display:flex;flex-wrap:wrap;gap:6px}.key{flex:1;min-width:52px;padding:16px 4px;font-weight:700}
+#playBtn{background:#38bdf8;color:#082f49;border-color:#38bdf8;font-weight:800;border-radius:999px;padding:12px 26px;font-size:17px}
+#status{color:#a5f3fc;min-height:22px}
+footer{max-width:920px;margin:auto;padding:8px 16px 34px;color:#8f89b3;font-size:13px;line-height:1.7}
+input[type=file]{max-width:100%;color:#cfc9ee}
+</style></head><body>
+<header><h1>🏛️ 卷積殘響 <span>Convolution Reverb</span></h1>
+<p class="sub">即時合成空間脈衝響應（Impulse Response）：指數衰減噪聲＋早期反射＋立體聲去相關，透過 ConvolverNode 讓琴聲彷彿置身小房間、大廳、教堂、洞穴或體育館。IR 還能下載成 WAV，帶去 DAW 使用。</p></header>
+<main>
+<section class="card"><h2>1️⃣ 選擇空間</h2><div class="rooms" id="rooms"></div>
+<div class="row">
+<label>衰減時間 RT60 <input type="range" id="decay" min="0.3" max="8" step="0.1" value="2.4"><span class="val" id="decayVal"></span></label>
+<label>阻尼 Damping <input type="range" id="damping" min="0" max="100" step="1" value="45"><span class="val" id="dampingVal"></span></label>
+</div>
+<div class="row">
+<label>乾／濕 Mix <input type="range" id="mix" min="0" max="100" step="1" value="45"><span class="val" id="mixVal"></span></label>
+<label>預延遲 Pre-delay <input type="range" id="predelay" min="0" max="200" step="5" value="25"><span class="val" id="predelayVal"></span></label>
+</div>
+<canvas id="irCanvas" width="880" height="180" aria-label="脈衝響應波形"></canvas>
+<p id="irInfo" style="color:#b9b4d6"></p>
+<div class="row"><button id="dlIr">⬇️ 下載 IR（WAV）</button><button id="regen">🎲 換一組隨機種子</button></div>
+</section>
+<section class="card"><h2>2️⃣ 試聽音源</h2>
+<div class="row"><button id="playBtn">▶ 播放示範旋律</button>
+<label>音色 <select id="timbre"><option value="pluck">撥弦 Pluck</option><option value="piano">鋼琴感 Piano</option></select></label></div>
+<div class="keys" id="keys"></div>
+<div class="row"><label>或上傳你的音檔 <input type="file" id="file" accept="audio/*"></label>
+<button id="playFile" disabled>▶ 播放上傳音檔（套用殘響）</button></div>
+<p id="status" role="status"></p>
+</section>
+</main>
+<footer>免責聲明與隱私：本工具僅供教育與創作娛樂用途，合成 IR 為程序化模擬，並非真實空間量測結果，效果僅供參考。所有音訊皆在本機瀏覽器內處理、絕不上傳伺服器（audio processed locally, never uploaded），上傳的音檔不會離開你的裝置。請留意音量，避免聽力受損。</footer>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const ROOMS={
+ '小房間':{icon:'🛋️',decay:0.7,damping:0.65,predelay:8,early:0.5,desc:'溫暖貼身'},
+ '大廳':{icon:'🎼',decay:2.4,damping:0.45,predelay:25,early:0.35,desc:'音樂廳感'},
+ '教堂':{icon:'⛪',decay:5.5,damping:0.30,predelay:45,early:0.22,desc:'莊嚴悠長'},
+ '洞穴':{icon:'🦇',decay:3.8,damping:0.55,predelay:70,early:0.65,desc:'迴盪崎嶇'},
+ '體育館':{icon:'🏟️',decay:3.0,damping:0.40,predelay:35,early:0.45,desc:'空曠明亮'}
+};
+const state={room:'大廳',decay:2.4,damping:0.45,mix:0.45,predelay:25,seed:12345,playing:false};
+let actx=null,wetGain,dryGain,preDelay,convolver,fileBuffer=null,currentIR=null;
+// Deterministic RNG so IRs (and tests) are reproducible.
+function mulberry32(seed){let a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+/* Generate a stereo synthetic IR.
+   - length = decay seconds (RT60 target)
+   - envelope exp(-6.908*t/decay): -60 dB at t=decay
+   - damping: one-pole lowpass, stronger over time (highs die first)
+   - early reflections: sparse taps in the first ~90 ms
+   - independent noise per channel => stereo decorrelation */
+function generateIR(opts){
+ opts=opts||{};
+ const sr=opts.sampleRate||44100, decay=Math.max(0.05,opts.decay||2.4);
+ const damping=Math.min(1,Math.max(0,opts.damping==null?0.45:opts.damping));
+ const early=opts.early==null?0.35:opts.early, seed=opts.seed==null?12345:opts.seed;
+ const len=Math.max(1,Math.round(sr*decay));
+ const channels=[];
+ for(let ch=0;ch<2;ch++){
+  const rng=mulberry32(seed+ch*7919+13);
+  const data=new Float32Array(len);
+  let lp=0;
+  for(let i=0;i<len;i++){
+   const t=i/sr, frac=i/len;
+   const env=Math.exp(-6.9078*t/decay);
+   const white=rng()*2-1;
+   // time-varying one-pole: coefficient shrinks as tail progresses if damped
+   const alpha=Math.max(0.02,(1-damping*0.92)*(1-frac*damping*0.6));
+   lp+=alpha*(white-lp);
+   data[i]=lp*env;
+  }
+  // early reflections: discrete taps, alternating sign, decaying
+  const taps=14, tapRng=mulberry32(seed+ch*104729+7);
+  for(let k=0;k<taps;k++){
+   const tMs=4+tapRng()*86, idx=Math.floor(sr*tMs/1000);
+   if(idx<len) data[idx]+=(k%2?-1:1)*early*0.55*Math.exp(-tMs/55)*(0.6+tapRng()*0.4);
+  }
+  channels.push(data);
+ }
+ // normalize peak to 0.9 across both channels
+ let peak=0;channels.forEach(c=>{for(let i=0;i<c.length;i++)peak=Math.max(peak,Math.abs(c[i]));});
+ if(peak>0)channels.forEach(c=>{for(let i=0;i<c.length;i++)c[i]*=0.9/peak;});
+ return{sampleRate:sr,length:len,numberOfChannels:2,channels:channels,
+        getChannelData:function(c){return channels[c];}};
+}
+function mixGains(wet){ // equal-power crossfade
+ wet=Math.min(1,Math.max(0,wet));
+ return{dry:Math.cos(wet*Math.PI/2),wet:Math.sin(wet*Math.PI/2)};
+}
+function encodeWAV(buffer){
+ const nCh=buffer.numberOfChannels||1,len=buffer.length,sr=buffer.sampleRate||44100;
+ const bytes=44+len*nCh*2,ab=new ArrayBuffer(bytes),v=new DataView(ab);
+ const ws=(o,s)=>{for(let i=0;i<s.length;i++)v.setUint8(o+i,s.charCodeAt(i));};
+ ws(0,'RIFF');v.setUint32(4,bytes-8,true);ws(8,'WAVE');ws(12,'fmt ');
+ v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,nCh,true);
+ v.setUint32(24,sr,true);v.setUint32(28,sr*nCh*2,true);v.setUint16(32,nCh*2,true);v.setUint16(34,16,true);
+ ws(36,'data');v.setUint32(40,len*nCh*2,true);
+ const chans=[];for(let c=0;c<nCh;c++)chans.push(buffer.getChannelData(c));
+ let off=44;
+ for(let i=0;i<len;i++)for(let c=0;c<nCh;c++){
+  const s=Math.max(-1,Math.min(1,chans[c][i]||0));
+  v.setInt16(off,s<0?s*0x8000:s*0x7FFF,true);off+=2;
+ }
+ return ab;
+}
+function ensureCtx(){
+ if(actx)return actx;
+ const AC=window.AudioContext||window.webkitAudioContext;
+ actx=new AC();
+ dryGain=actx.createGain();wetGain=actx.createGain();
+ preDelay=actx.createDelay?actx.createDelay(1):actx.createGain();
+ if(preDelay.delayTime)preDelay.delayTime.value=state.predelay/1000;
+ convolver=actx.createConvolver();
+ dryGain.connect(actx.destination);
+ preDelay.connect(convolver);convolver.connect(wetGain);wetGain.connect(actx.destination);
+ applyMix();loadIRIntoConvolver();
+ return actx;
+}
+function loadIRIntoConvolver(){
+ if(!actx||!convolver||!currentIR)return;
+ const buf=actx.createBuffer(2,currentIR.length,currentIR.sampleRate);
+ for(let c=0;c<2;c++){const d=buf.getChannelData(c);if(d&&d.set)d.set(currentIR.channels[c]);}
+ convolver.buffer=buf;
+}
+function applyMix(){const g=mixGains(state.mix);if(dryGain)dryGain.gain.value=g.dry;if(wetGain)wetGain.gain.value=g.wet;
+ if(preDelay&&preDelay.delayTime)preDelay.delayTime.value=state.predelay/1000;}
+function routeSource(node){node.connect(dryGain);node.connect(preDelay);}
+function noteFreq(midi){return 440*Math.pow(2,(midi-69)/12);}
+function playNote(midi,when,dur){
+ ensureCtx();if(actx.resume)actx.resume();
+ const t=when||actx.currentTime,f=noteFreq(midi),timbre=$('timbre').value;
+ const g=actx.createGain();routeSource(g);
+ const partials=timbre==='piano'?[[1,1],[2,0.5],[3,0.25],[4,0.12]]:[[1,1],[2,0.35],[3,0.12]];
+ partials.forEach(function(p){
+  const o=actx.createOscillator();o.type=timbre==='piano'?'sine':'triangle';o.frequency.value=f*p[0];
+  const og=actx.createGain();og.gain.value=p[1];
+  o.connect(og);og.connect(g);o.start(t);o.stop(t+(dur||1.6)+0.1);
+ });
+ const peak=0.32,dec=timbre==='piano'?2.2:1.1;
+ if(g.gain.setValueAtTime){g.gain.setValueAtTime(0.0001,t);
+  g.gain.exponentialRampToValueAtTime(peak,t+0.008);
+  g.gain.exponentialRampToValueAtTime(0.0001,t+dec);}
+ else g.gain.value=peak;
+}
+const MELODY=[60,64,67,72,69,67,64,62,60,64,67,69,72,76,72,69,67,64,62,60];
+let melodyTimer=null;
+function playMelody(){
+ ensureCtx();if(actx.resume)actx.resume();
+ if(state.playing){stopMelody();return;}
+ state.playing=true;$('playBtn').textContent='⏹ 停止';
+ const step=0.42,start=actx.currentTime+0.05;
+ MELODY.forEach((m,i)=>playNote(m,start+i*step,1.4));
+ $('status').textContent='🎵 播放示範旋律中（'+state.room+'）…';
+ melodyTimer=setTimeout(stopMelody,(MELODY.length*step+2.5)*1000);
+}
+function stopMelody(){state.playing=false;$('playBtn').textContent='▶ 播放示範旋律';if(melodyTimer)clearTimeout(melodyTimer);}
+function drawIR(){
+ currentIR=generateIR({sampleRate:44100,decay:state.decay,damping:state.damping,
+   early:ROOMS[state.room].early,seed:state.seed});
+ $('irInfo').textContent='IR：'+state.room+'・長度 '+state.decay.toFixed(1)+' 秒・'+currentIR.length.toLocaleString()+' samples・立體聲 44.1 kHz・種子 '+state.seed;
+ loadIRIntoConvolver();
+ const cv=$('irCanvas');let ctx=null;try{ctx=cv.getContext('2d');}catch(e){}
+ if(!ctx)return;
+ const W=cv.width,H=cv.height;ctx.clearRect(0,0,W,H);
+ ctx.strokeStyle='#353152';ctx.beginPath();ctx.moveTo(0,H/2);ctx.lineTo(W,H/2);ctx.stroke();
+ ['#7dd3fc','#f0abfc'].forEach(function(color,ch){
+  ctx.strokeStyle=color;ctx.globalAlpha=0.85;ctx.beginPath();
+  const d=currentIR.channels[ch],step=Math.max(1,Math.floor(d.length/W));
+  for(let x=0;x<W;x++){let mx=0;for(let i=x*step;i<Math.min(d.length,(x+1)*step);i+=Math.max(1,step>>4))mx=Math.max(mx,Math.abs(d[i]));
+   const y=H/2-mx*(H/2-6)*(ch?-1:1);x?ctx.lineTo(x,y):ctx.moveTo(x,y);}
+  ctx.stroke();ctx.globalAlpha=1;
+ });
+ ctx.fillStyle='#8f89b3';ctx.font='12px system-ui';
+ ctx.fillText('左聲道 ↑ / 右聲道 ↓（鏡像顯示）・早期反射在最左側',10,16);
+}
+function syncLabels(){
+ $('decayVal').textContent=state.decay.toFixed(1)+' 秒';
+ $('dampingVal').textContent=Math.round(state.damping*100)+'%';
+ $('mixVal').textContent='濕 '+Math.round(state.mix*100)+'%';
+ $('predelayVal').textContent=state.predelay+' ms';
+}
+function selectRoom(name){
+ if(!ROOMS[name])return false;
+ state.room=name;const r=ROOMS[name];
+ state.decay=r.decay;state.damping=r.damping;state.predelay=r.predelay;
+ $('decay').value=r.decay;$('damping').value=Math.round(r.damping*100);$('predelay').value=r.predelay;
+ document.querySelectorAll('.room').forEach(b=>b.classList.toggle('on',b.dataset.room===name));
+ syncLabels();drawIR();applyMix();return true;
+}
+// build UI
+Object.keys(ROOMS).forEach(function(name){
+ const r=ROOMS[name],b=document.createElement('button');
+ b.className='room';b.dataset.room=name;
+ b.innerHTML='<b>'+r.icon+' '+name+'</b><small>'+r.desc+'・RT60 '+r.decay+'s</small>';
+ b.onclick=()=>selectRoom(name);$('rooms').appendChild(b);
+});
+const NOTE_NAMES=['C','D','E','F','G','A','B','C′'];
+[60,62,64,65,67,69,71,72].forEach(function(m,i){
+ const b=document.createElement('button');b.className='key';b.textContent=NOTE_NAMES[i];
+ b.onclick=()=>playNote(m);$('keys').appendChild(b);
+});
+$('decay').oninput=e=>{state.decay=+e.target.value;syncLabels();drawIR();};
+$('damping').oninput=e=>{state.damping=+e.target.value/100;syncLabels();drawIR();};
+$('mix').oninput=e=>{state.mix=+e.target.value/100;syncLabels();applyMix();};
+$('predelay').oninput=e=>{state.predelay=+e.target.value;syncLabels();applyMix();};
+$('regen').onclick=()=>{state.seed=Math.floor(Math.random()*1e9);drawIR();};
+$('playBtn').onclick=playMelody;
+$('dlIr').onclick=function(){
+ if(!currentIR)drawIR();
+ const blob=new Blob([encodeWAV(currentIR)],{type:'audio/wav'});
+ const a=document.createElement('a');a.href=URL.createObjectURL(blob);
+ a.download='ir-'+state.room+'-'+state.decay.toFixed(1)+'s.wav';a.click();
+ setTimeout(()=>URL.revokeObjectURL(a.href),4000);
+ $('status').textContent='⬇️ IR WAV 已下載，可匯入 DAW 的卷積殘響使用。';
+};
+$('file').onchange=function(e){
+ const f=e.target.files&&e.target.files[0];if(!f)return;
+ ensureCtx();$('status').textContent='讀取音檔中（本機處理）…';
+ f.arrayBuffer().then(ab=>actx.decodeAudioData(ab)).then(function(buf){
+  fileBuffer=buf;$('playFile').disabled=false;
+  $('status').textContent='✅ 已載入「'+f.name+'」（'+buf.duration.toFixed(1)+' 秒），按播放套用殘響。';
+ }).catch(()=>{$('status').textContent='⚠️ 無法解碼此音檔，請換 WAV/MP3 試試。';});
+};
+$('playFile').onclick=function(){
+ if(!fileBuffer)return;ensureCtx();if(actx.resume)actx.resume();
+ const src=actx.createBufferSource();src.buffer=fileBuffer;routeSource(src);src.start();
+ $('status').textContent='▶ 播放上傳音檔（'+state.room+' 殘響）…';
+};
+selectRoom('大廳');syncLabels();
+window.__app={ROOMS,state,generateIR,mixGains,encodeWAV,selectRoom,noteFreq,MELODY,
+ getIR:()=>currentIR,playNote,playMelody,stopMelody,mulberry32};
+</script></body></html>
